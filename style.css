@@ -322,6 +322,7 @@ body {
 
 /* --- Code-Farben (Hervorhebungsschicht) --- */
 .hl-bracket { color: #8a8a98; }
+.hl-text    { color: var(--code-text); }
 .hl-name    { color: #c8c8d2; }
 .hl-word    { color: #ffffff; }
 .hl-break   { color: #8a8a98; }
@@ -398,9 +399,11 @@ body {
   white-space: nowrap;
 }
 
-/* Trenner zwischen den Baustein-Kategorien (kostet keine zusätzliche Zeile) */
+/* Trenner zwischen den Baustein-Kategorien. Aktuell ausgeblendet, um in der
+   schmalen Spalte keine Breite zu kosten; zum Wiederanzeigen display ändern
+   (z. B. auf "block"). Das Script erzeugt die Trenner weiterhin. */
 .cheat-sep {
-display: none;
+  display: none;
   align-self: stretch;
   width: 2px;
   margin: 0 0.25rem;
@@ -761,7 +764,8 @@ display: none;
 /* ---------- 10. Musik rechts ---------- */
 
 /* Pattern: Zeilen = Schritte (laufen von unten nach oben durch die Mitte),
-   Spalten = Instrumente. Die markierte Zeile ist der aktuelle Schritt. */
+   Spalten = Instrumente. Die markierte Zeile ist der aktuelle Schritt.
+   (Ersatzwert; script.js setzt die Zeilenzahl aus PATTERN_ROWS)*/
 .pattern {
   flex: 1 1 0;
   min-height: 0;
