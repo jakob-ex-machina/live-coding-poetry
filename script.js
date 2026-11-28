@@ -1024,13 +1024,21 @@ function showWord(slot) {
 
 // Neues Wort ziehen und anzeigen
 function changeWord(slot) {
+
     const entry = pickEntry(slot.word, slot.sources);
+
     slot.word = entry.word;
     slot.sample = entry.sample;
     showWord(slot);
     updateSlotView(slot);
 
-   /*
+    // Musik und Cursor müssen den neuen Text bzw. die neue Breite übernehmen
+    musicDirty = true;
+    overlaysDirty = true;
+
+}
+
+/*
   Gibt allen Slots ohne Wort (Wortliste noch nicht geladen, Pool war leer)
   ein Wort, sobald der Pool etwas hergibt. Ersetzt renderPoem() an den
   Stellen, an denen sich der CODE nicht geändert hat (Wortliste geladen,
