@@ -32,16 +32,16 @@
        Zufallswörter nur aus eigenen Wörtern und Samples.
      - Eigene Wörter lassen sich per Semikolon gesammelt hinzufügen.
      - SAMPLE: Fremdtext wird in Wörter zerlegt und gegen die Wortdatenbank
-       abgeglichen; übernommen werden Substantive im Nominativ (Singular +
-       Plural), farbig markiert, in den Pool. Einzelne Buchstaben, Zahlen,
-       Wörter mit Ziffern und Funktionswörter (er, es, im, ist …) werden
-       dabei aussortiert (siehe isSampleForm, SAMPLE_STOPWORDS und
-       normalizeEntry). Ein Klick auf den Sample-Chip fügt den passenden
-       Bereichsbefehl ein.
+       abgeglichen; übernommen werden Treffer (Nomen, Verben im Infinitiv),
+       farbig markiert, in den Pool. Einzelne Buchstaben, Zahlen, Wörter mit
+       Ziffern und Funktionswörter (er, es, im, ist …) werden dabei
+       aussortiert (siehe isSampleForm, SAMPLE_STOPWORDS und buildLookup).
+       Ein Klick auf den Sample-Chip fügt den passenden Bereichsbefehl ein.
      - ALLES HALTEN (Ausgabe): hält alle Zufallswörter auf einmal fest;
        erneutes Drücken gibt alle frei, auch einzeln gehaltene.
      - Editor: Code-Farben, Klammerpaar-Farben nach Tiefe, Tab-Stopps,
-       automatische Einrückung.
+       automatische Einrückung (zweimal Enter hintereinander beginnt die
+       neue Zeile ohne Einrückung).
      - Cursor-Kopplung: Eingabe und Ausgabe zeigen einen parallelen Cursor.
        Die Ausgabe ist nicht beschreibbar.
      - Musik: Der Text der Ausgabe wird laufend in Bytes übersetzt (ein
@@ -256,7 +256,7 @@ output.append(caretEl, markerEl);
    3. DATEN
    ===================================================================== */
 
-// Wörter aus words.json (German-Nouns-Datenbank)
+// Wörter aus words.json (Nomen und Verben)
 let wordDatabase = [];
 
 // Vom Nutzer hinzugefügte Wörter
@@ -1071,11 +1071,6 @@ function fillEmptySlots() {
         overlaysDirty = true;
     }
 
-}
-
-    // Musik und Cursor müssen den neuen Text bzw. die neue Breite übernehmen
-    musicDirty = true;
-    overlaysDirty = true;
 }
 
 // Hold-Button / Klassen an den Zustand (held, Sample) anpassen
@@ -2179,16 +2174,48 @@ function handleTab(outdent) {
 }
 
 /*
+  Zustand direkt nach einem Enter: Cursorposition und Textlänge, wie sie
+  NACH dem Einfügen waren. Ein zweites Enter gilt nur dann als "direkt
+  danach", wenn beides noch exakt stimmt (kein Zeichen getippt, Cursor
+  nicht bewegt, keine Auswahl). Der Text selbst ist dafür die verlässlichste
+  Quelle: So braucht es keine zusätzlichen Listener, die den Merker bei
+  jeder Eingabe zurücksetzen müssten (replaceSelection löst selbst ein
+  "input"-Ereignis aus, ein Zurücksetzen dort würde den Merker sofort
+  wieder löschen).
+*/
+let lastEnter = null;
+
+/*
   Enter: übernimmt die Einrückung der Zeile. Nach einem öffnenden
   Bereichsbaustein wird zusätzlich eingerückt; steht der Cursor genau
   zwischen öffnendem und schließendem Baustein, entsteht eine leere,
   eingerückte Mittelzeile.
+
+  Ausnahme: ein ZWEITES Enter direkt nach dem ersten (ohne Zeichen
+  dazwischen) beginnt die neue Zeile am Zeilenanfang, ganz ohne Einrückung.
+  Ohne diese Regel würde die vom ersten Enter erzeugte, nur aus Leerraum
+  bestehende Zeile ihre Einrückung wieder weitervererben.
 */
 function handleEnter() {
 
     const text = codeInput.value;
     const start = codeInput.selectionStart;
     const end = codeInput.selectionEnd;
+
+    // Direkt auf das letzte Enter gefolgt? (Zustand VOR diesem Enter prüfen)
+    const repeated =
+        lastEnter !== null &&
+        start === end &&
+        start === lastEnter.pos &&
+        text.length === lastEnter.length;
+
+    lastEnter = null;   // das zweite Enter verbraucht den Merker: das dritte ist wieder "normal"
+
+    if (repeated) {
+        replaceSelection("\n");     // nur der Umbruch, keinerlei Einrückung
+        syncFromInput(true);
+        return;
+    }
 
     const before = text.slice(lineStartOf(text, start), start);
     const indent = before.match(/^[ \t]*/)[0];
@@ -2202,11 +2229,14 @@ function handleEnter() {
         replaceSelection(`${first}\n${indent}`);
         const position = start + first.length;
         codeInput.setSelectionRange(position, position);
-        syncFromInput(true);
-        return;
+    } else {
+        replaceSelection(`\n${indent}${extra}`);
     }
 
-    replaceSelection(`\n${indent}${extra}`);
+    // Zustand nach dem Einfügen merken (für ein mögliches zweites Enter)
+    lastEnter = { pos: codeInput.selectionStart, length: codeInput.value.length };
+
+    syncFromInput(true);
 
 }
 
@@ -2381,7 +2411,7 @@ function setMessage(element, message, isError = false) {
    ===================================================================== */
 
 // Meldung unter dem Formular (isError = rot)
-function setFeedback(message, isError = false)       { setMessage(wordFeedback, message, isError); }
+function setFeedback(message, isError = false) { setMessage(wordFeedback, message, isError); }
 
 // Liste der eigenen Wörter als Chips (mit Entfernen-Button) anzeigen.
 // Es werden höchstens MAX_CHIPS_SHOWN Chips gezeigt; der Rest wird als
@@ -2526,12 +2556,7 @@ ownColor.addEventListener("input", () => {
 
 
 /* =====================================================================
-     - SAMPLE: Fremdtext wird in Wörter zerlegt und gegen die Wortdatenbank
-       abgeglichen; übernommen werden Treffer (Nomen, Verben im Infinitiv),
-       farbig markiert, in den Pool. Einzelne Buchstaben, Zahlen, Wörter mit
-       Ziffern und Funktionswörter (er, es, im, ist …) werden dabei
-       aussortiert (siehe isSampleForm, SAMPLE_STOPWORDS und buildLookup).
-       Ein Klick auf den Sample-Chip fügt den passenden Bereichsbefehl ein.
+   14. SAMPLE (FREMDTEXT)
    ===================================================================== */
 
 // ---------- Farben ----------
@@ -2703,8 +2728,8 @@ function removeSample(sample) {
   2. Nur reine Buchstaben-Wörter mit mindestens SAMPLE_MIN_LETTERS Buchstaben
      bleiben übrig. Einzelne Buchstaben ("U"), Zahlen ("1") und Mischformen
      ("3D", "10er") fallen hier schon heraus.
-  3. Jedes Token wird in der Lookup-Map gesucht (enthält nur Substantive im
-     Nominativ ohne Funktionswörter, siehe buildLookup); Nicht-Treffer
+  3. Jedes Token wird in der Lookup-Map gesucht (enthält nur Einträge, die
+     als Wort taugen, ohne Funktionswörter, siehe buildLookup); Nicht-Treffer
      werden verworfen.
   4. Die Treffer (jeweils Singular und Plural, soweit die Datei beides
      liefert; bei reinen String-Einträgen ist es das Wort selbst) kommen
@@ -2718,7 +2743,7 @@ function removeSample(sample) {
 */
 function sampleText() {
 
-       if (lookup.size === 0) {
+    if (lookup.size === 0) {
         setSampleFeedback(
             dbStatus.error
                 ? "WORTLISTE KONNTE NICHT GELADEN WERDEN – SAMPLING NICHT MÖGLICH."
@@ -3299,17 +3324,17 @@ function musicScheduler() {
         }
 
         music.queue.push({ time: music.clock, index });
+
         // Läuft die Anzeige nicht (versteckter Tab: requestAnimationFrame ruht,
         // die Musik läuft bei hörbarem Tab aber weiter), würde die Schlange
         // endlos wachsen. Nur die jüngsten Einträge sind noch relevant.
         if (music.queue.length > MUSIC_QUEUE_MAX) {
             music.queue.splice(0, music.queue.length - MUSIC_QUEUE_MAX);
         }
+
         music.stepCounter++;
 
     }
-   
-
 
     music.timer = setTimeout(musicScheduler, MUSIC_LOOKAHEAD_MS);
 
@@ -3323,7 +3348,7 @@ function startMusic() {
     }
 
     music.playing = true;
-   music.queue.length = 0;    // Reste aus der Zeit vor der Pause verwerfen
+    music.queue.length = 0;    // Reste aus der Zeit vor der Pause verwerfen
     music.clock = music.ctx.currentTime + 0.05;
     music.progress = 1;        // der erste Schritt erklingt sofort (sofern das Tempo > 0 ist)
 
@@ -3562,7 +3587,7 @@ function readWhole(input, min, max) {
 
 }
 
-function setRampFeedback(message, isError = false)   { setMessage(rampFeedback, message, isError); }
+function setRampFeedback(message, isError = false) { setMessage(rampFeedback, message, isError); }
 
 /*
   Aktualisiert alle Anzeigen der Rampe: Fortschrittsbalken, Statusleiste,
@@ -3577,6 +3602,7 @@ function updateRampUi(elapsed = 0, progress = 0) {
 
     // Play-Button: idle → Dreieck, running → Pause-Symbol, paused → Dreieck
     const state = !ramp.active ? "idle" : ramp.paused ? "paused" : "running";
+
     // Titel (GROSS) und aria-label (normale Schreibweise) je Zustand
     const texts = {
         idle:    ["PERFORMANCE-RAMPE STARTEN",    "Performance-Rampe starten"],
@@ -3589,7 +3615,7 @@ function updateRampUi(elapsed = 0, progress = 0) {
         rampPlayBtn.title = texts[state][0];
         rampPlayBtn.setAttribute("aria-label", texts[state][1]);
     }
-   
+
     if (!ramp.active) return;
 
     const parts = [`RAMPE ${formatClock(elapsed)} / ${formatClock(ramp.duration)}`];
@@ -3807,8 +3833,8 @@ function buildPatternView() {
 
     patternEl.replaceChildren();
     patternRows.length = 0;
-    
-   // Zeilenzahl aus der Konstante (das CSS enthält nur noch einen Ersatzwert)
+
+    // Zeilenzahl aus der Konstante (das CSS enthält nur noch einen Ersatzwert)
     patternEl.style.gridTemplateRows = `auto repeat(${PATTERN_ROWS}, minmax(0, 1fr))`;
 
     // Spaltenreihenfolge (links → rechts): TX (Zeichen im Text), Instrumente, BS (Bass)
