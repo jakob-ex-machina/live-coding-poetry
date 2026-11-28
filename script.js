@@ -95,6 +95,12 @@ const COPY_FEEDBACK_MS = 1500;
 const MAX_WORD_LENGTH = 60;
 const MAX_CHIPS_SHOWN = 30;
 
+// Code-Eingabefeld: maximale Länge. Der Parser, die Hervorhebung und die
+// Cursor-Haltepunkte (ein Punkt pro Zeichen) skalieren linear bis quadratisch
+// mit der Länge; ohne Grenze kann sehr großer Code den Tab einfrieren.
+// Für Gedichte ist die Grenze weit mehr als genug.
+const MAX_CODE_LENGTH = 20000;
+
 // Sample: Standardtitel, Farbeinstellungen (Golden-Angle-Verfahren).
 // Sättigung 100 % = Neon-Look der automatischen Farben.
 const DEFAULT_SAMPLE_SOURCE = "FREMDTEXT";
@@ -160,6 +166,7 @@ const MUSIC_SCHEDULE_AHEAD = 0.2;      // Sekunden, die im Voraus geplant werden
 const PATTERN_ROWS = 21;               // sichtbare Schritte im Pattern
 const PATTERN_NOW_ROW = 6;             // Zeile des aktuellen Schritts (0 = oben)
 const FOLLOW_PAUSE_MS = 4000;          // so lange folgt die Ausgabe nach eigenem Scrollen nicht
+const MUSIC_QUEUE_MAX = 256;           // Obergrenze der Anzeige-Warteschlange (siehe musicScheduler)
 
 // Performance-Rampe (Weitere Einstellungen)
 const RAMP_DEFAULT_MINUTES = 5;
@@ -394,19 +401,25 @@ let dbStatus = { text: "LADE WORTLISTE …", error: false };
 
 /*
   Statusleiste: zeigt im Modus "nur eigene Wörter" die Größe des
-  eigenen Pools, sonst den Zustand der Wortliste.
+  eigenen Pools, sonst den Zustand der Wortliste. Ist das Code-Feld
+  voll (MAX_CODE_LENGTH), steht dahinter ein Hinweis: Das maxlength-
+  Attribut kürzt eingefügten Text sonst stillschweigend.
 */
 function refreshStatus() {
+
+    const limitNote = codeInput.value.length >= MAX_CODE_LENGTH
+        ? ` · CODE-LIMIT (${MAX_CODE_LENGTH} ZEICHEN) ERREICHT`
+        : "";
 
     if (!dbIncluded) {
         const size = customWords.length + sampleEntries.length;
         statusText.textContent =
-            `WORTDATENBANK NICHT EINBEZOGEN – NUR EIGENE WÖRTER UND SAMPLES (${size})`;
+            `WORTDATENBANK NICHT EINBEZOGEN – NUR EIGENE WÖRTER UND SAMPLES (${size})${limitNote}`;
         statusText.classList.remove("is-warning");
         return;
     }
 
-    statusText.textContent = dbStatus.text;
+    statusText.textContent = dbStatus.text + limitNote;
     statusText.classList.toggle("is-warning", dbStatus.error);
 
 }
@@ -460,11 +473,15 @@ function isNounEntry(item) {
 /*
   Ein Eintrag der words.json kann sein:
     - ein String (Wortform)                       → nur diese Form
+      (aktueller Stand der Datei: Nomen und Verben im Infinitiv als reine
+      Strings; "isNoun" bedeutet hier nur "taugt als Sample-Wort", auch für
+      Verben)
     - ein Objekt { lemma, singular, plural, flexion, pos } (german-nouns)
       → Lemma, Singular, Plural und alle Nominativ-Formen aus "flexion"
   Für den Abgleich beim Sampling zählen NUR Nominativ-Formen. Genitiv-,
   Dativ- und Akkusativformen (z. B. "Stäben", "Tisches") werden bewusst
   nicht aufgenommen, sonst würde jede Beugungsform als Treffer gelten.
+  Leere Strings (z. B. der Trenner "" in der words.json) liefern null.
   Liefert { info, forms, isNoun } oder null.
 */
 function normalizeEntry(item) {
@@ -583,7 +600,9 @@ async function loadWordList() {
 
         }
 
-        // Lookup für das Sampling: nur Substantive. Enthält die Datei keine
+        // Lookup für das Sampling: nur Einträge, die als Wort taugen
+        // (bei Objekt-Einträgen mit "pos" nur Substantive; reine Strings,
+        // also auch die Verben, zählen immer). Enthält die Datei keine
         // brauchbare "pos"-Angabe (Lookup bliebe leer), wird ohne diese
         // Prüfung gebaut – die übrigen Filter greifen weiterhin.
         buildLookup(entries, true);
@@ -602,7 +621,8 @@ async function loadWordList() {
         };
 
         // Bereits angezeigte Zufallswörter ohne Wort bekommen jetzt eins
-        renderPoem();
+        // (kein kompletter Neuaufbau der Ausgabe nötig, siehe fillEmptySlots)
+        fillEmptySlots();
 
     } catch (error) {
 
@@ -690,7 +710,9 @@ function createCheatButtons() {
 
     BLOCK_GROUPS.forEach((group, groupIndex) => {
 
-        // Trenner zwischen den Kategorien
+        // Trenner zwischen den Kategorien. Im CSS ist .cheat-sep aktuell mit
+        // display: none ausgeblendet (spart Platz in der schmalen Spalte);
+        // zum Wiederanzeigen genügt es, diese Regel zu ändern.
         if (groupIndex > 0) {
             const separator = document.createElement("span");
             separator.className = "cheat-sep";
@@ -1007,6 +1029,41 @@ function changeWord(slot) {
     slot.sample = entry.sample;
     showWord(slot);
     updateSlotView(slot);
+
+   /*
+  Gibt allen Slots ohne Wort (Wortliste noch nicht geladen, Pool war leer)
+  ein Wort, sobald der Pool etwas hergibt. Ersetzt renderPoem() an den
+  Stellen, an denen sich der CODE nicht geändert hat (Wortliste geladen,
+  Wort/Sample hinzugefügt, Datenbank-Haken): Ein kompletter Neuaufbau
+  verwarf dort grundlos das gesamte DOM, Animationen und den Tastaturfokus
+  auf Hold-Buttons.
+*/
+function fillEmptySlots() {
+
+    let changed = false;
+
+    for (const slot of slots) {
+
+        if (slot.word) continue;
+
+        const entry = pickEntry("", slot.sources);
+
+        if (!entry.word) continue;     // Pool weiterhin leer
+
+        slot.word = entry.word;
+        slot.sample = entry.sample;
+        showWord(slot);
+        updateSlotView(slot);
+        changed = true;
+
+    }
+
+    if (changed) {
+        musicDirty = true;
+        overlaysDirty = true;
+    }
+
+}
 
     // Musik und Cursor müssen den neuen Text bzw. die neue Breite übernehmen
     musicDirty = true;
@@ -1550,6 +1607,25 @@ function ensureOutputVisible(top, height) {
 
 }
 
+/*
+  Schriftgröße der Ausgabe in Pixeln. getComputedStyle erzwingt eine
+  Stilberechnung; da Cursor und Musik-Signal sie bei jedem Schritt
+  brauchen, wird der Wert zwischengespeichert. Fenstergröße (und damit
+  die Media-Queries im CSS) und Browser-Zoom lösen "resize" aus und
+  leeren den Zwischenspeicher.
+*/
+let outputFontSizeCache = 0;
+
+function outputFontSize() {
+
+    if (!outputFontSizeCache) {
+        outputFontSizeCache = parseFloat(getComputedStyle(output).fontSize) || 16;
+    }
+
+    return outputFontSizeCache;
+
+}
+
 // Setzt den Cursor der Ausgabe an die Stelle, die caretPos entspricht
 function updateOutputCaret(scroll = false) {
 
@@ -1561,7 +1637,7 @@ function updateOutputCaret(scroll = false) {
         return;
     }
 
-    const fontSize = parseFloat(getComputedStyle(output).fontSize) || 16;
+    const fontSize = outputFontSize();
     const height = fontSize * 1.35;
     const coords = toOutputCoords(point.x, point.y - height / 2);
 
@@ -1595,10 +1671,20 @@ function scrollInputToMirror() {
 
 }
 
-// Eingabe → Ausgabe: Cursor im Code-Feld hat sich bewegt
-function syncFromInput(scroll = true) {
+/*
+  Eingabe → Ausgabe: Cursor im Code-Feld hat sich bewegt.
+  onlyIfChanged = true (keyup, mouseup, select): Hat sich die Auswahl seit
+  dem letzten Abgleich nicht verändert, passiert nichts. Das spart pro
+  Tastendruck einen zweiten Hervorhebungs-Durchlauf (input + keyup) und
+  verhindert, dass ein programmatisches select-Ereignis (setSelectionRange
+  in moveOutputCaret) die Ausgabe als aktive Seite überschreibt.
+*/
+function syncFromInput(scroll = true, onlyIfChanged = false) {
+
+    if (onlyIfChanged && selectionKey() === lastSelection) return;
 
     activeSide = "input";
+    goalX = null;     // die Wunschspalte der Ausgabe gilt nicht mehr
 
     caretPos = codeInput.selectionDirection === "backward"
         ? codeInput.selectionStart
@@ -2162,8 +2248,10 @@ codeInput.addEventListener("scroll", () => {
 
 /* =====================================================================
    12. LIVE-CODING, KOPIEREN
-   (Der frühere Button "EINGABE LEEREN" wurde entfernt.)
    ===================================================================== */
+
+// Merker, damit die Statusleiste nur bei Änderung neu geschrieben wird
+let codeLimitShown = false;
 
 // Bei jeder Eingabe wird die Ausgabe sofort neu aufgebaut
 function onInputChanged() {
@@ -2180,32 +2268,63 @@ function onInputChanged() {
     renderPoem();
     updateOutputCaret(true);
 
+    // Code-Limit erreicht bzw. wieder unterschritten → Statusleiste aktualisieren
+    const full = codeInput.value.length >= MAX_CODE_LENGTH;
+
+    if (full !== codeLimitShown) {
+        codeLimitShown = full;
+        refreshStatus();
+    }
+
 }
 
 codeInput.addEventListener("input", onInputChanged);
 
-// Bewegt sich der Cursor ohne Eingabe, wird die Ausgabe nachgezogen
-for (const type of ["keyup", "mouseup", "select", "focus"]) {
-    codeInput.addEventListener(type, () => syncFromInput(type !== "focus"));
+// Bewegt sich der Cursor ohne Eingabe, wird die Ausgabe nachgezogen.
+// Fokus: immer abgleichen (die Eingabe wird jetzt zur aktiven Seite);
+// die übrigen Ereignisse nur bei geänderter Auswahl.
+codeInput.addEventListener("focus", () => syncFromInput(false));
+
+for (const type of ["keyup", "mouseup", "select"]) {
+    codeInput.addEventListener(type, () => syncFromInput(true, true));
 }
 
-// Kopieren in die Zwischenablage (mit Ersatzweg, falls die API fehlt)
+/*
+  Kopieren in die Zwischenablage. Erst die moderne API; scheitert sie
+  (kein HTTPS, Berechtigung verweigert, nicht vorhanden), folgt der
+  Ersatzweg über ein verstecktes Textfeld und execCommand. Erst wenn auch
+  der scheitert, gibt es einen Fehler.
+*/
 async function copyToClipboard(text) {
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        return;
+        try {
+            await navigator.clipboard.writeText(text);
+            return;
+        } catch (error) {
+            console.warn("CLIPBOARD-API ABGELEHNT, NUTZE ERSATZWEG:", error);
+        }
     }
 
+    const previous = document.activeElement;
     const helper = document.createElement("textarea");
+
     helper.value = text;
+    helper.setAttribute("readonly", "");
     helper.style.position = "fixed";
     helper.style.opacity = "0";
     document.body.appendChild(helper);
     helper.select();
 
-    const success = document.execCommand("copy");
-    helper.remove();
+    let success = false;
+
+    try {
+        success = document.execCommand("copy");
+    } finally {
+        helper.remove();
+        // Fokus zurückgeben (select() hat ihn auf das Hilfsfeld gelegt)
+        if (previous && typeof previous.focus === "function") previous.focus();
+    }
 
     if (!success) {
         throw new Error("Kopieren nicht möglich.");
@@ -2241,16 +2360,20 @@ copyBtn.addEventListener("click", async () => {
 
 });
 
+// Meldung in ein Feedback-Element schreiben (isError = rot); gemeinsam für
+// Wörter, Sample und Rampe
+function setMessage(element, message, isError = false) {
+    element.textContent = message;
+    element.classList.toggle("is-error", isError);
+}
+
 
 /* =====================================================================
    13. EIGENE WÖRTER
    ===================================================================== */
 
 // Meldung unter dem Formular (isError = rot)
-function setFeedback(message, isError = false) {
-    wordFeedback.textContent = message;
-    wordFeedback.classList.toggle("is-error", isError);
-}
+function setFeedback(message, isError = false)       { setMessage(wordFeedback, message, isError); }
 
 // Liste der eigenen Wörter als Chips (mit Entfernen-Button) anzeigen.
 // Es werden höchstens MAX_CHIPS_SHOWN Chips gezeigt; der Rest wird als
@@ -2347,7 +2470,7 @@ wordForm.addEventListener("submit", event => {
     refreshStatus();
 
     // Falls noch keine Wörter vorhanden waren, bekommen leere Slots jetzt eins
-    renderPoem();
+    fillEmptySlots();
 
 });
 
@@ -2375,7 +2498,7 @@ dbBox.addEventListener("change", () => {
     }
 
     // Leere Slots können jetzt ein Wort bekommen
-    renderPoem();
+    fillEmptySlots();
 
 });
 
@@ -2395,7 +2518,12 @@ ownColor.addEventListener("input", () => {
 
 
 /* =====================================================================
-   14. SAMPLE (FREMDTEXT)
+     - SAMPLE: Fremdtext wird in Wörter zerlegt und gegen die Wortdatenbank
+       abgeglichen; übernommen werden Treffer (Nomen, Verben im Infinitiv),
+       farbig markiert, in den Pool. Einzelne Buchstaben, Zahlen, Wörter mit
+       Ziffern und Funktionswörter (er, es, im, ist …) werden dabei
+       aussortiert (siehe isSampleForm, SAMPLE_STOPWORDS und buildLookup).
+       Ein Klick auf den Sample-Chip fügt den passenden Bereichsbefehl ein.
    ===================================================================== */
 
 // ---------- Farben ----------
@@ -2485,10 +2613,7 @@ sampleColor.addEventListener("input", () => { colorTouched = true; });
 
 // ---------- Anzeige ----------
 
-function setSampleFeedback(message, isError = false) {
-    sampleFeedback.textContent = message;
-    sampleFeedback.classList.toggle("is-error", isError);
-}
+function setSampleFeedback(message, isError = false) { setMessage(sampleFeedback, message, isError); }
 
 /*
   Fügt den Bereichsbefehl für ein Sample in den Code ein:
@@ -2573,9 +2698,11 @@ function removeSample(sample) {
   3. Jedes Token wird in der Lookup-Map gesucht (enthält nur Substantive im
      Nominativ ohne Funktionswörter, siehe buildLookup); Nicht-Treffer
      werden verworfen.
-  4. Singular und Plural der Treffer kommen in den Sample-Pool – sofern sie
-     selbst als Sample-Wort taugen (isSampleForm) und nicht schon im
-     Sample-Pool sind – mit Titel und Farbe des Samples.
+  4. Die Treffer (jeweils Singular und Plural, soweit die Datei beides
+     liefert; bei reinen String-Einträgen ist es das Wort selbst) kommen
+     in den Sample-Pool – sofern sie selbst als Sample-Wort taugen
+     (isSampleForm) und nicht schon im Sample-Pool sind – mit Titel und
+     Farbe des Samples.
 
   Der Titel wird bereinigt (keine Anführungszeichen oder Semikola, da sie
   im Bereichsbefehl Trenner sind), darf nicht reserviert sein ("all",
@@ -2583,8 +2710,13 @@ function removeSample(sample) {
 */
 function sampleText() {
 
-    if (lookup.size === 0) {
-        setSampleFeedback("WORTLISTE NOCH NICHT GELADEN.", true);
+       if (lookup.size === 0) {
+        setSampleFeedback(
+            dbStatus.error
+                ? "WORTLISTE KONNTE NICHT GELADEN WERDEN – SAMPLING NICHT MÖGLICH."
+                : "WORTLISTE NOCH NICHT GELADEN.",
+            true
+        );
         return;
     }
 
@@ -2666,7 +2798,7 @@ function sampleText() {
     renderSampleLegend();
     previewAutoColor();
     refreshStatus();
-    renderPoem();
+    fillEmptySlots();
 
 }
 
@@ -3159,9 +3291,17 @@ function musicScheduler() {
         }
 
         music.queue.push({ time: music.clock, index });
+        // Läuft die Anzeige nicht (versteckter Tab: requestAnimationFrame ruht,
+        // die Musik läuft bei hörbarem Tab aber weiter), würde die Schlange
+        // endlos wachsen. Nur die jüngsten Einträge sind noch relevant.
+        if (music.queue.length > MUSIC_QUEUE_MAX) {
+            music.queue.splice(0, music.queue.length - MUSIC_QUEUE_MAX);
+        }
         music.stepCounter++;
 
     }
+   
+
 
     music.timer = setTimeout(musicScheduler, MUSIC_LOOKAHEAD_MS);
 
@@ -3175,6 +3315,7 @@ function startMusic() {
     }
 
     music.playing = true;
+   music.queue.length = 0;    // Reste aus der Zeit vor der Pause verwerfen
     music.clock = music.ctx.currentTime + 0.05;
     music.progress = 1;        // der erste Schritt erklingt sofort (sofern das Tempo > 0 ist)
 
@@ -3210,7 +3351,11 @@ playBtn.addEventListener("click", () => {
   source = "number": Der Wert kommt aus dem Zahlenfeld und wird dort nicht
   zurückgeschrieben (sonst würde das Feld beim Tippen überschrieben).
 */
-const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+// NaN würde sich sonst durch Tempo, Lautstärke und Musik-Takt fortpflanzen
+// (der Scheduler hätte danach nie wieder eine gültige Zeit)
+const clamp = (value, min, max) =>
+    Number.isNaN(value) ? min : Math.min(max, Math.max(min, value));
 
 function setTempo(value, source = "") {
 
@@ -3409,10 +3554,7 @@ function readWhole(input, min, max) {
 
 }
 
-function setRampFeedback(message, isError = false) {
-    rampFeedback.textContent = message;
-    rampFeedback.classList.toggle("is-error", isError);
-}
+function setRampFeedback(message, isError = false)   { setMessage(rampFeedback, message, isError); }
 
 /*
   Aktualisiert alle Anzeigen der Rampe: Fortschrittsbalken, Statusleiste,
@@ -3427,18 +3569,19 @@ function updateRampUi(elapsed = 0, progress = 0) {
 
     // Play-Button: idle → Dreieck, running → Pause-Symbol, paused → Dreieck
     const state = !ramp.active ? "idle" : ramp.paused ? "paused" : "running";
-    const label = {
-        idle: "PERFORMANCE-RAMPE STARTEN",
-        running: "PERFORMANCE-RAMPE PAUSIEREN",
-        paused: "PERFORMANCE-RAMPE FORTSETZEN"
-    }[state];
+    // Titel (GROSS) und aria-label (normale Schreibweise) je Zustand
+    const texts = {
+        idle:    ["PERFORMANCE-RAMPE STARTEN",    "Performance-Rampe starten"],
+        running: ["PERFORMANCE-RAMPE PAUSIEREN",  "Performance-Rampe pausieren"],
+        paused:  ["PERFORMANCE-RAMPE FORTSETZEN", "Performance-Rampe fortsetzen"]
+    };
 
     if (rampPlayBtn.dataset.state !== state) {
         rampPlayBtn.dataset.state = state;
-        rampPlayBtn.title = label;
-        rampPlayBtn.setAttribute("aria-label", label.charAt(0) + label.slice(1).toLowerCase());
+        rampPlayBtn.title = texts[state][0];
+        rampPlayBtn.setAttribute("aria-label", texts[state][1]);
     }
-
+   
     if (!ramp.active) return;
 
     const parts = [`RAMPE ${formatClock(elapsed)} / ${formatClock(ramp.duration)}`];
@@ -3656,6 +3799,9 @@ function buildPatternView() {
 
     patternEl.replaceChildren();
     patternRows.length = 0;
+    
+   // Zeilenzahl aus der Konstante (das CSS enthält nur noch einen Ersatzwert)
+    patternEl.style.gridTemplateRows = `auto repeat(${PATTERN_ROWS}, minmax(0, 1fr))`;
 
     // Spaltenreihenfolge (links → rechts): TX (Zeichen im Text), Instrumente, BS (Bass)
     const addLabel = (head, text, title) => {
@@ -3750,7 +3896,7 @@ function updatePattern() {
 // Rechteck (Bildschirmkoordinaten) der Stelle in der Ausgabe, die ein Byte erzeugt hat
 function refGeometry(ref) {
 
-    const fontSize = parseFloat(getComputedStyle(output).fontSize) || 16;
+    const fontSize = outputFontSize();
 
     try {
 
@@ -3847,21 +3993,27 @@ function frame() {
 
     if (music.visDirty) {
         music.visDirty = false;
-        updatePattern();
+        // Erst das Layout lesen (Signal), dann ins DOM schreiben (Pattern):
+        // umgekehrt würde jeder Schritt ein erneutes Layout erzwingen.
         updateMarker();
+        updatePattern();
     }
 
     requestAnimationFrame(frame);
 
 }
 
-window.addEventListener("resize", () => { overlaysDirty = true; });
+window.addEventListener("resize", () => {
+    overlaysDirty = true;
+    outputFontSizeCache = 0;
+});
 
 
 /* =====================================================================
    16. START
    ===================================================================== */
 
+codeInput.maxLength = MAX_CODE_LENGTH;
 createCheatButtons();
 renderCustomWords();
 renderSampleLegend();
